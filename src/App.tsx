@@ -118,10 +118,11 @@ function App() {
         </section>}
 
         {rest.length > 5 && <section className="more-section"><div className="section-title"><div><p className="eyebrow">НЕ ПРОПУСТІТЬ</p><h2>Ще важливого</h2></div><span>{rest.length - 5} новин</span></div><div className="more-grid">{rest.slice(5, 8).map((article) => <a className="more-card" href={article.url} target="_blank" rel="noreferrer" key={article.id}><ArticleImage article={article}/><div className="more-card-copy"><div className="article-meta"><span className="meta-category">{article.category === 'Місто' ? city : article.category}</span><span className="meta-separator">·</span>{timeAgo(article.publishedAt)}</div><h3>{article.title}</h3><span className="news-source">{article.source}</span></div></a>)}</div></section>}
-        <footer className="footer"><span className="footer-brand">ранок<span className="brand-dot">.</span></span><span>Зібрали важливе, щоб ваш день почався добре.</span><span className="footer-source">Джерело стрічки: Google News</span></footer>
+        <footer className="footer"><span className="footer-brand">ранок<span className="brand-dot">.</span></span><span>Зібрали важливе, щоб ваш день почався добре.</span><span className="footer-source">Джерела: Українська правда · BBC News Україна · Думська</span></footer>
       </main>
     </div>
   );
 }
 
 export default App;
+
