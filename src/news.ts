@@ -11,72 +11,149 @@ export type Article = {
   category: NewsCategory;
 };
 
-type FeedItem = {
-  title?: string;
-  description?: string;
-  link?: string;
-  author?: string;
-  pubDate?: string;
-  thumbnail?: string;
-  enclosure?: { link?: string; type?: string };
+type FeedSource = {
+  url: string;
+  category: NewsCategory;
+  name: string;
 };
 
-type FeedResponse = { status?: string; items?: FeedItem[]; message?: string };
+const proxy = 'https://proxy.cors.dev/';
 
-const endpoint = 'https://api.rss2json.com/v1/api.json';
+const nationalFeed: FeedSource = {
+  url: 'https://www.pravda.com.ua/rss/view_news/',
+  category: 'Україна',
+  name: 'Українська правда',
+};
+
+const worldFeed: FeedSource = {
+  url: 'https://feeds.bbci.co.uk/ukrainian/rss.xml',
+  category: 'Світ',
+  name: 'BBC News Україна',
+};
+
+const odesaFeed: FeedSource = {
+  url: 'https://dumskaya.net/rssnews/',
+  category: 'Місто',
+  name: 'Думська',
+};
 
 function cleanText(value = '') {
   const document = new DOMParser().parseFromString(value, 'text/html');
   return (document.body.textContent ?? '').replace(/\s+/g, ' ').trim();
 }
 
-function googleNewsFeed(query: string) {
-  const feedUrl = new URL('https://news.google.com/rss/search');
-  feedUrl.searchParams.set('q', query);
-  feedUrl.searchParams.set('hl', 'uk');
-  feedUrl.searchParams.set('gl', 'UA');
-  feedUrl.searchParams.set('ceid', 'UA:uk');
-  return feedUrl.toString();
+function normalizeDate(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
 }
 
-async function fetchFeed(query: string, category: NewsCategory, city: string): Promise<Article[]> {
-  const params = new URLSearchParams({ rss_url: googleNewsFeed(query) });
-  const response = await fetch(`${endpoint}?${params}`);
-  if (!response.ok) throw new Error('Не вдалося завантажити стрічку новин.');
-  const data = (await response.json()) as FeedResponse;
-  if (data.status !== 'ok') throw new Error(data.message || 'Джерело новин тимчасово недоступне.');
+function childText(element: Element, names: string[]) {
+  for (const name of names) {
+    const child = Array.from(element.getElementsByTagName('*')).find((item) =>
+      item.localName.toLowerCase() === name.toLowerCase(),
+    );
+    if (child?.textContent?.trim()) return child.textContent.trim();
+  }
+  return '';
+}
 
-  return (data.items ?? []).flatMap((item) => {
-    const rawTitle = cleanText(item.title);
-    const publisherSeparator = rawTitle.lastIndexOf(' - ');
-    const title = publisherSeparator > 0 ? rawTitle.slice(0, publisherSeparator).trim() : rawTitle;
-    const publisher = publisherSeparator > 0 ? rawTitle.slice(publisherSeparator + 3).trim() : '';
-    if (!title || !item.link) return [];
-    const description = cleanText(item.description);
-    const image = item.thumbnail || (item.enclosure?.type?.startsWith('image/') ? item.enclosure.link : undefined);
-    const publishedAt = item.pubDate || new Date().toISOString();
+function articleLink(element: Element, atom: boolean) {
+  if (atom) {
+    const links = Array.from(element.getElementsByTagName('*')).filter((item) => item.localName === 'link');
+    const preferred = links.find((link) => link.getAttribute('rel') === 'alternate') ?? links[0];
+    return preferred?.getAttribute('href') ?? preferred?.textContent?.trim() ?? '';
+  }
+  return childText(element, ['link']);
+}
+
+function articleImage(element: Element) {
+  const imageElement = Array.from(element.getElementsByTagName('*')).find((item) =>
+    ['thumbnail', 'content'].includes(item.localName.toLowerCase()) &&
+    item.getAttribute('url') &&
+    (!item.getAttribute('medium') || item.getAttribute('medium') === 'image'),
+  );
+  if (imageElement) return imageElement.getAttribute('url') ?? undefined;
+
+  const enclosure = Array.from(element.getElementsByTagName('*')).find((item) =>
+    item.localName.toLowerCase() === 'enclosure' &&
+    item.getAttribute('type')?.startsWith('image/') &&
+    item.getAttribute('url'),
+  );
+  return enclosure?.getAttribute('url') ?? undefined;
+}
+
+async function fetchFeed(source: FeedSource): Promise<Article[]> {
+  const response = await fetch(`${proxy}${source.url}`, { headers: { Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml' } });
+  if (!response.ok) {
+    throw new Error(`${source.name}: HTTP ${response.status}`);
+  }
+
+  const xml = new DOMParser().parseFromString(await response.text(), 'application/xml');
+  if (xml.querySelector('parsererror')) {
+    throw new Error(`${source.name}: некорректный RSS`);
+  }
+
+  const atom = xml.documentElement.localName === 'feed';
+  const entries = Array.from(xml.getElementsByTagName('*')).filter((item) =>
+    item.localName === (atom ? 'entry' : 'item'),
+  );
+
+  return entries.flatMap((entry) => {
+    const rawTitle = cleanText(childText(entry, ['title']));
+    const link = articleLink(entry, atom);
+    if (!rawTitle || !link) return [];
+
+    const title = rawTitle;
+    const publishedAt = childText(entry, ['pubDate', 'published', 'updated', 'date']);
+    const author = childText(entry, ['name', 'author', 'creator']);
+    const description = cleanText(childText(entry, ['encoded', 'description', 'summary', 'content']));
+
     return [{
-      id: item.link,
+      id: childText(entry, ['guid', 'id']) || link,
       title,
-      summary: description || `Читайте головне про ${category === 'Місто' ? city : category.toLowerCase()} у матеріалі джерела.`,
-      url: item.link,
-      source: cleanText(item.author) || publisher || 'Google News',
-      publishedAt,
-      image,
-      category,
+      summary: description || `Читайте матеріал «${title}» на сайті ${source.name}.`,
+      url: link,
+      source: author || source.name,
+      publishedAt: publishedAt ? normalizeDate(publishedAt) : new Date().toISOString(),
+      image: articleImage(entry),
+      category: source.category,
     }];
   });
 }
 
-export async function loadNews(city: string): Promise<Article[]> {
-  const [local, national, world] = await Promise.all([
-    fetchFeed(`(${city} OR ${city === 'Одеса' ? 'Одесса' : city}) when:7d`, 'Місто', city),
-    fetchFeed('Україна новини when:7d', 'Україна', city),
-    fetchFeed('світ новини when:7d', 'Світ', city),
-  ]);
+function isAboutCity(article: Article, city: string) {
+  const aliases: Record<string, string[]> = {
+    Київ: ['київ', 'киев', 'kyiv'],
+    Львів: ['львів', 'львов', 'lviv'],
+    Одеса: ['одес', 'odesa'],
+    Харків: ['харків', 'харьков', 'kharkiv'],
+    Дніпро: ['дніпро', 'днепр', 'dnipro'],
+    Запоріжжя: ['запоріж', 'запорож', 'zaporizhzhia'],
+  };
+  const haystack = `${article.title} ${article.summary}`.toLocaleLowerCase('uk');
+  return (aliases[city] ?? [city.toLocaleLowerCase('uk')]).some((alias) => haystack.includes(alias));
+}
 
+export async function loadNews(city: string): Promise<Article[]> {
+  const sources = [nationalFeed, worldFeed, ...(city === 'Одеса' ? [odesaFeed] : [])];
+  const results = await Promise.allSettled(sources.map(fetchFeed));
+  const available = results.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
+  const failures = results.flatMap((result, index) => result.status === 'rejected'
+    ? [`${sources[index].name}: ${result.reason instanceof Error ? result.reason.message : 'помилка з’єднання'}`]
+    : []);
+
+  if (available.length === 0) {
+    throw new Error(failures.length ? failures.join(' · ') : 'Стрічки новин поки порожні.');
+  }
+
+  const cityArticles = city === 'Одеса'
+    ? available.filter((article) => article.category === 'Місто')
+    : available.filter((article) => article.category === 'Україна' && isAboutCity(article, city))
+      .map((article) => ({ ...article, category: 'Місто' as const }));
+  const articles = [...cityArticles, ...available.filter((article) => article.category !== 'Місто')];
   const seen = new Set<string>();
-  return [...local, ...national, ...world]
+
+  return articles
     .filter((article) => {
       const key = article.title.toLocaleLowerCase('uk');
       if (seen.has(key)) return false;
@@ -85,3 +162,4 @@ export async function loadNews(city: string): Promise<Article[]> {
     })
     .sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
 }
+
